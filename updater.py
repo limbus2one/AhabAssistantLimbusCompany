@@ -277,7 +277,7 @@ class Updater:
 
 def run_with_progress(file_name, apply_mode):
     from PySide6.QtCore import Qt, QThread, Signal
-    from PySide6.QtWidgets import QApplication, QProgressDialog
+    from PySide6.QtWidgets import QApplication, QProgressBar, QProgressDialog
 
     class ProgressDialog(QProgressDialog):
         # 安装开始后不能通过关窗中断文件覆盖。
@@ -303,6 +303,7 @@ def run_with_progress(file_name, apply_mode):
     dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
     dialog.setCancelButton(None)
     dialog.setRange(0, 0)
+    dialog.findChild(QProgressBar).setTextVisible(False)
     dialog.setLabelText("正在准备更新…")
 
     worker = InstallThread()
