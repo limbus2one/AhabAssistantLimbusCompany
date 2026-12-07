@@ -221,6 +221,8 @@ class Updater:
                 except psutil.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
+            except psutil.AccessDenied:
+                print(f"无权限关闭或等待进程 PID: {proc.pid}")
             except psutil.NoSuchProcess:
                 pass
         print("终止进程完成")
