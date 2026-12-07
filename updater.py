@@ -388,6 +388,7 @@ def run_with_progress(file_name, apply_mode):
     app = QApplication([])
     dialog = ProgressDialog()
     dialog.setWindowTitle("AALC 更新")
+    dialog.setMinimumSize(520, 150)
     dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
     dialog.setCancelButton(None)
     dialog.setRange(0, 0)
