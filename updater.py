@@ -257,16 +257,75 @@ class Updater:
         except Exception as e:
             print(f"清理{label}失败: {e}")
 
-    def run(self, apply_mode=False):
+    def run(self, apply_mode=False, report_status=print):
         """运行更新流程。"""
+        report_status("正在解压更新包…")
         self._prepare_update_payload(apply_mode)
+        report_status("正在校验更新包…")
         self.validate_update_payload()
+        report_status("正在关闭 AALC…")
         self.terminate_processes()
         # 随包更新器作为普通文件覆盖，安装期间只运行当前更新器。
+        report_status("正在安装更新…")
         self.cover_folder()
+        report_status("正在清理临时文件…")
         self.cleanup()
+        report_status("正在启动 AALC…")
         subprocess.Popen([os.path.abspath("AALC.exe")], creationflags=subprocess.CREATE_NO_WINDOW)
         print("更新完成，已启动 AALC")
+
+
+def run_with_progress(file_name, apply_mode):
+    from PySide6.QtCore import Qt, QThread, Signal
+    from PySide6.QtWidgets import QApplication, QProgressDialog
+
+    class ProgressDialog(QProgressDialog):
+        # 安装开始后不能通过关窗中断文件覆盖。
+        def closeEvent(self, event):
+            event.ignore()
+
+        def reject(self):
+            pass
+
+    class InstallThread(QThread):
+        status = Signal(str)
+        error = None
+
+        def run(self):
+            try:
+                Updater(file_name).run(apply_mode=apply_mode, report_status=self.status.emit)
+            except Exception as exc:
+                self.error = exc
+
+    app = QApplication([])
+    dialog = ProgressDialog()
+    dialog.setWindowTitle("AALC 更新")
+    dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+    dialog.setCancelButton(None)
+    dialog.setRange(0, 0)
+    dialog.setLabelText("正在准备更新…")
+
+    worker = InstallThread()
+    worker.status.connect(dialog.setLabelText, Qt.ConnectionType.QueuedConnection)
+    worker.finished.connect(app.exit, Qt.ConnectionType.QueuedConnection)
+    dialog.show()
+    worker.start()
+    app.exec()
+    worker.wait()
+    dialog.hide()
+    if worker.error is not None:
+        raise worker.error
+
+
+def show_update_error(exc):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    app = QApplication.instance() or QApplication([])
+    log_path = Path("update_temp/updater.log").resolve()
+    reason = str(exc)
+    if isinstance(exc, subprocess.CalledProcessError):
+        reason = f"解压更新包失败（7-Zip 退出码 {exc.returncode}）"
+    QMessageBox.critical(app.activeWindow(), "AALC 更新失败", f"{reason}\n\n日志位置：{log_path}")
 
 
 def check_temp_dir_and_run(temp_path):
@@ -284,7 +343,7 @@ def check_temp_dir_and_run(temp_path):
     # 多个确认共用下载和解压目录，只允许一个进程安装。
     with (temp_path / "updater.lock").open("a+b") as lock_file:
         msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-        Updater(file_name).run(apply_mode=apply_mode)
+        run_with_progress(file_name, apply_mode)
 
 
 if __name__ == "__main__":
@@ -300,6 +359,7 @@ if __name__ == "__main__":
                     check_temp_dir_and_run(temp_path)
                 except Exception:
                     traceback.print_exc()
-                    sys.exit(1)
-    except OSError as exc:
-        sys.exit(str(exc))
+                    raise
+    except Exception as exc:
+        show_update_error(exc)
+        sys.exit(1)
