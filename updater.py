@@ -2,6 +2,7 @@
 import json
 import msvcrt
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,38 @@ import psutil
 
 class UpdateManifestError(ValueError):
     """更新清单包含不能安全应用的内容。"""
+
+
+def make_progress_copy(total_bytes, report_progress):
+    """保持 Windows 文件复制语义，并按实际写入的数据累计进度。"""
+    from pywintypes import error as Win32Error
+    from win32file import CopyFileEx
+
+    copied = 0
+    last_percent = -1
+
+    def copy_file(src, dst):
+        nonlocal copied
+        size = os.path.getsize(src)
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(src))
+
+        def on_progress(_size, transferred, *_args):
+            nonlocal last_percent
+            percent = min(99, 100 * (copied + min(transferred, size)) // total_bytes)
+            if percent > last_percent:
+                report_progress(percent)
+                last_percent = percent
+            return 0  # PROGRESS_CONTINUE
+
+        try:
+            CopyFileEx(src, dst, on_progress)
+        except Win32Error as exc:
+            raise OSError(0, exc.strerror, src, exc.winerror, dst) from exc
+        copied += size
+        return dst
+
+    return copy_file
 
 
 class Updater:
@@ -42,21 +75,45 @@ class Updater:
 
         self._incremental_update_plan = None
 
-    def extract_file(self):
+    def extract_file(self, report_progress):
         """解压下载的文件。"""
         print("开始解压...")
         self._reset_extraction_workspace()
         if os.path.exists(self.exe_path):
-            subprocess.run(
-                [self.exe_path, "x", self.download_file_path, f"-o{self.temp_path}", "-aoa", "-y", "-sccUTF-8"],
-                check=True,
+            command = [
+                self.exe_path,
+                "x",
+                self.download_file_path,
+                f"-o{self.temp_path}",
+                "-aoa",
+                "-y",
+                "-sccUTF-8",
+                "-bso2",
+                "-bse2",
+                "-bsp1",
+            ]
+            # 7-Zip 用回车重绘百分比。普通输出和错误仍写入日志。
+            with subprocess.Popen(
+                command,
                 stdin=subprocess.DEVNULL,
-                stdout=sys.stdout,
-                stderr=subprocess.STDOUT,
+                stdout=subprocess.PIPE,
+                stderr=sys.stdout,
                 creationflags=subprocess.CREATE_NO_WINDOW,
-            )
+            ) as process:
+                previous = -1
+                pending = b""
+                while chunk := process.stdout.read1(4096):
+                    *records, pending = (pending + chunk).split(b"\r")
+                    for record in [*records, pending]:
+                        match = re.match(rb"\s*(\d{1,3})%", record)
+                        if match and previous < (percent := int(match[1])) < 100:
+                            report_progress(percent)
+                            previous = percent
+                if returncode := process.wait():
+                    raise subprocess.CalledProcessError(returncode, command)
         else:
             shutil.unpack_archive(self.download_file_path, self.temp_path)
+        report_progress(100)
         print("解压完成")
 
     def _reset_extraction_workspace(self):
@@ -66,20 +123,22 @@ class Updater:
         if os.path.exists(self.changes_file_path):
             os.remove(self.changes_file_path)
 
-    def cover_folder(self):
+    def cover_folder(self, copy_file=shutil.copy2):
         """覆盖安装最新版本的文件。"""
         if os.path.exists(self.changes_file_path):
-            self._apply_incremental_update()
+            self._apply_incremental_update(copy_file)
         else:
             try:
                 shutil.rmtree(self.delete_folder_path)
             except FileNotFoundError:
                 print("待删除目录不存在，跳过")
             print("开始覆盖安装...")
-            shutil.copytree(self.extract_folder_path, self.cover_folder_path, dirs_exist_ok=True)
+            shutil.copytree(
+                self.extract_folder_path, self.cover_folder_path, dirs_exist_ok=True, copy_function=copy_file
+            )
             print("覆盖安装完成")
 
-    def _apply_incremental_update(self):
+    def _apply_incremental_update(self, copy_file):
         """根据 changes.json 执行增量更新。"""
         changes = self._incremental_update_plan or self._load_incremental_update_plan()
 
@@ -105,7 +164,7 @@ class Updater:
 
         for file_path, src, dst in changes["added"] + changes["modified"]:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(src, dst)
+            copy_file(src, dst)
             print(f"更新文件: {file_path}")
 
         print("增量更新完成")
@@ -179,23 +238,30 @@ class Updater:
         return plan
 
     def validate_update_payload(self):
-        """在终止应用进程前验证增量更新清单及其所有目标路径。"""
+        """在关闭应用前校验更新包，并统计待复制文件大小。"""
         self._incremental_update_plan = None
         if not os.path.exists(self.changes_file_path):
             if not Path(self.extract_folder_path, "AALC.exe").is_file():
                 raise UpdateManifestError("完整更新包缺少 AALC.exe")
-            return
+            return sum(
+                os.path.getsize(os.path.join(root, name))
+                for root, _, files in os.walk(self.extract_folder_path, followlinks=True)
+                for name in files
+            )
         self._incremental_update_plan = self._load_incremental_update_plan()
+        total_bytes = 0
         for file_path, src, _ in self._incremental_update_plan["added"] + self._incremental_update_plan["modified"]:
             if not os.path.isfile(src):
                 raise UpdateManifestError(f"更新包缺少文件: {file_path}")
+            total_bytes += os.path.getsize(src)
+        return total_bytes
 
-    def _prepare_update_payload(self, apply_mode):
+    def _prepare_update_payload(self, apply_mode, report_progress):
         # 旧版更新器可在解压后通过 --apply-update 将安装交给新版。
         if apply_mode and os.path.isdir(self.extract_folder_path) and os.listdir(self.extract_folder_path):
             print("复用引导进程的解压结果...")
             return
-        self.extract_file()
+        self.extract_file(report_progress)
 
     def terminate_processes(self):
         """终止相关进程以准备更新。"""
@@ -257,26 +323,38 @@ class Updater:
         except Exception as e:
             print(f"清理{label}失败: {e}")
 
-    def run(self, apply_mode=False, report_status=print):
+    def run(self, apply_mode=False, report_status=None):
         """运行更新流程。"""
-        report_status("正在解压更新包…")
-        self._prepare_update_payload(apply_mode)
-        report_status("正在校验更新包…")
-        self.validate_update_payload()
-        report_status("正在关闭 AALC…")
+
+        def report(text, percent=-1):
+            if report_status is not None:
+                report_status(text, percent)
+
+        extract_label = "正在解压更新包…"
+        report(extract_label)
+        self._prepare_update_payload(apply_mode, lambda percent: report(extract_label, percent))
+        report("正在校验更新包…")
+        total_bytes = self.validate_update_payload()
+        report("正在关闭 AALC…")
         self.terminate_processes()
         # 随包更新器作为普通文件覆盖，安装期间只运行当前更新器。
-        report_status("正在安装更新…")
-        self.cover_folder()
-        report_status("正在清理临时文件…")
+        install_label = "正在安装更新…"
+        report(install_label)
+        if total_bytes and report_status is not None:
+            copy_file = make_progress_copy(total_bytes, lambda percent: report(install_label, percent))
+            self.cover_folder(copy_file)
+            report(install_label, 100)
+        else:
+            self.cover_folder()
+        report("正在清理临时文件…")
         self.cleanup()
-        report_status("正在启动 AALC…")
+        report("正在启动 AALC…")
         subprocess.Popen([os.path.abspath("AALC.exe")], creationflags=subprocess.CREATE_NO_WINDOW)
         print("更新完成，已启动 AALC")
 
 
 def run_with_progress(file_name, apply_mode):
-    from PySide6.QtCore import Qt, QThread, Signal
+    from PySide6.QtCore import Qt, QThread, Signal, Slot
     from PySide6.QtWidgets import QApplication, QProgressBar, QProgressDialog
 
     class ProgressDialog(QProgressDialog):
@@ -287,8 +365,18 @@ def run_with_progress(file_name, apply_mode):
         def reject(self):
             pass
 
+        @Slot(str, int)
+        def show_status(self, text, percent):
+            if percent < 0:
+                self.setRange(0, 0)
+                self.setLabelText(text)
+            else:
+                self.setRange(0, 100)
+                self.setValue(percent)
+                self.setLabelText(f"{text} {percent}%")
+
     class InstallThread(QThread):
-        status = Signal(str)
+        status = Signal(str, int)
         error = None
 
         def run(self):
@@ -303,11 +391,13 @@ def run_with_progress(file_name, apply_mode):
     dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
     dialog.setCancelButton(None)
     dialog.setRange(0, 0)
+    dialog.setAutoClose(False)
+    dialog.setAutoReset(False)
     dialog.findChild(QProgressBar).setTextVisible(False)
     dialog.setLabelText("正在准备更新…")
 
     worker = InstallThread()
-    worker.status.connect(dialog.setLabelText, Qt.ConnectionType.QueuedConnection)
+    worker.status.connect(dialog.show_status, Qt.ConnectionType.QueuedConnection)
     worker.finished.connect(app.exit, Qt.ConnectionType.QueuedConnection)
     dialog.show()
     worker.start()
