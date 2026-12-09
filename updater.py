@@ -1,6 +1,5 @@
 # ruff: noqa: T201
 import json
-import msvcrt
 import os
 import shutil
 import subprocess
@@ -24,7 +23,6 @@ class Updater:
     def __init__(self, file_name):
         if not file_name or Path(file_name).name != file_name or Path(file_name).stem in (".", ".."):
             raise ValueError("请指定 update_temp 内的更新包文件名")
-        self.updater_name = "AALC Updater.exe"
 
         self.temp_path = os.path.abspath("./update_temp")
         os.makedirs(self.temp_path, exist_ok=True)
@@ -204,7 +202,6 @@ class Updater:
         print("开始终止进程...")
         install_root = os.path.normcase(os.path.abspath(self.cover_folder_path)) + os.sep
         temp_root = os.path.normcase(self.temp_path) + os.sep
-        launcher = os.path.normcase(os.path.join(self.cover_folder_path, self.updater_name))
         for proc in psutil.process_iter():
             try:
                 exe_path = os.path.normcase(proc.exe())
@@ -214,9 +211,6 @@ class Updater:
             if proc.pid == os.getpid() or not exe_path.startswith(install_root) or exe_path.startswith(temp_root):
                 continue
             try:
-                if exe_path == launcher:
-                    proc.wait(timeout=10)
-                    continue
                 proc.terminate()
                 try:
                     proc.wait(timeout=10)
@@ -330,10 +324,7 @@ def show_update_error(exc):
 
     app = QApplication.instance() or QApplication([])
     log_path = Path("update_temp/updater.log").resolve()
-    reason = str(exc)
-    if isinstance(exc, subprocess.CalledProcessError):
-        reason = f"解压更新包失败（7-Zip 退出码 {exc.returncode}）"
-    QMessageBox.critical(app.activeWindow(), "AALC 更新失败", f"{reason}\n\n日志位置：{log_path}")
+    QMessageBox.critical(app.activeWindow(), "AALC 更新失败", f"{exc}\n\n日志位置：{log_path}")
 
 
 def check_temp_dir_and_run(temp_path):
@@ -348,14 +339,7 @@ def check_temp_dir_and_run(temp_path):
     args = sys.argv[1:]
     apply_mode = args[:1] == ["--apply-update"]
     (file_name,) = args[1:] if apply_mode else args
-    # 多个确认共用下载和解压目录，只允许一个进程安装。
-    with (temp_path / "updater.lock").open("a+b") as lock_file:
-        try:
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            print("已有更新进程正在运行，跳过重复启动")
-            return
-        run_with_progress(file_name, apply_mode)
+    run_with_progress(file_name, apply_mode)
 
 
 if __name__ == "__main__":
