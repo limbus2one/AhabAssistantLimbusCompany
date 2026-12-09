@@ -37,8 +37,6 @@ class Updater:
 
         self.download_file_path = os.path.join(self.temp_path, self.file_name)
         self.extract_folder_path = os.path.join(self.temp_path, Path(self.file_name).stem)
-        if not Path(self.download_file_path).is_file():
-            raise FileNotFoundError(f"更新包不存在: {self.file_name}")
 
         self._incremental_update_plan = None
 
@@ -239,25 +237,20 @@ class Updater:
                 print(f"清理{label}失败: {e}")
         print("清理完成")
 
-    def run(self, apply_mode=False, report_status=None):
+    def run(self, apply_mode=False, report_status=lambda *_: None):
         """运行更新流程。"""
-
-        def report(step, text):
-            if report_status is not None:
-                report_status(step, text)
-
-        report(1, "正在解压更新包…")
+        report_status(1, "正在解压更新包…")
         self._prepare_update_payload(apply_mode)
-        report(2, "正在校验更新包…")
+        report_status(2, "正在校验更新包…")
         self.validate_update_payload()
-        report(3, "正在关闭 AALC…")
+        report_status(3, "正在关闭 AALC…")
         self.terminate_processes()
         # 随包更新器作为普通文件覆盖，安装期间只运行当前更新器。
-        report(4, "正在安装更新…")
+        report_status(4, "正在安装更新…")
         self.cover_folder()
-        report(5, "正在清理临时文件…")
+        report_status(5, "正在清理临时文件…")
         self.cleanup()
-        report(6, "正在启动 AALC…")
+        report_status(6, "正在启动 AALC…")
         os.startfile(os.path.abspath("AALC.exe"))
         print("更新完成，已启动 AALC")
 
@@ -346,16 +339,12 @@ if __name__ == "__main__":
     if not getattr(sys, "frozen", False):
         sys.exit("更新程序只支持打包成 exe 后运行")
 
-    try:
-        temp_path = Path("update_temp").resolve()
-        temp_path.mkdir(exist_ok=True)
-        with (temp_path / "updater.log").open("a", encoding="utf-8", buffering=1) as stream:
-            with redirect_stdout(stream), redirect_stderr(stream):
-                try:
-                    check_temp_dir_and_run(temp_path)
-                except Exception:
-                    traceback.print_exc()
-                    raise
-    except Exception as exc:
-        show_update_error(exc)
-        sys.exit(1)
+    temp_path = Path("update_temp").resolve()
+    temp_path.mkdir(exist_ok=True)
+    with (temp_path / "updater.log").open("a", encoding="utf-8", buffering=1) as stream, redirect_stdout(stream), redirect_stderr(stream):
+        try:
+            check_temp_dir_and_run(temp_path)
+        except Exception as exc:
+            traceback.print_exc()
+            show_update_error(exc)
+            sys.exit(1)
