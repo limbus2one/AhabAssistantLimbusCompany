@@ -215,11 +215,8 @@ class Updater:
                 continue
             try:
                 if exe_path == launcher:
-                    try:
-                        proc.wait(timeout=10)
-                        continue
-                    except psutil.TimeoutExpired:
-                        pass
+                    proc.wait(timeout=10)
+                    continue
                 proc.terminate()
                 try:
                     proc.wait(timeout=10)
@@ -271,20 +268,10 @@ class Updater:
         print("更新完成，已启动 AALC")
 
 
-def _get_qt_app():
-    from PySide6.QtGui import QIcon
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication.instance() or QApplication([])
-    icon_path = Path("assets/logo/my_icon_256X256.ico")
-    if icon_path.is_file():
-        app.setWindowIcon(QIcon(str(icon_path)))
-    return app
-
-
 def run_with_progress(file_name, apply_mode):
     from PySide6.QtCore import Qt, QThread, Signal, Slot
-    from PySide6.QtWidgets import QProgressBar, QProgressDialog
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QProgressBar, QProgressDialog
 
     class ProgressDialog(QProgressDialog):
         # 安装开始后不能通过关窗中断文件覆盖。
@@ -309,7 +296,8 @@ def run_with_progress(file_name, apply_mode):
             except Exception as exc:
                 self.error = exc
 
-    app = _get_qt_app()
+    app = QApplication([])
+    app.setWindowIcon(QIcon("assets/logo/my_icon_256X256.ico"))
     dialog = ProgressDialog()
     dialog.setWindowTitle("AALC 更新")
     dialog.setMinimumSize(520, 150)
@@ -338,9 +326,9 @@ def run_with_progress(file_name, apply_mode):
 
 
 def show_update_error(exc):
-    from PySide6.QtWidgets import QMessageBox
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
-    app = _get_qt_app()
+    app = QApplication.instance() or QApplication([])
     log_path = Path("update_temp/updater.log").resolve()
     reason = str(exc)
     if isinstance(exc, subprocess.CalledProcessError):
@@ -359,13 +347,9 @@ def check_temp_dir_and_run(temp_path):
 
     args = sys.argv[1:]
     apply_mode = args[:1] == ["--apply-update"]
-    file_args = args[1:] if apply_mode else args
-    if len(file_args) != 1:
-        raise ValueError("请通过 AALC 启动更新程序")
-    file_name = file_args[0]
+    (file_name,) = args[1:] if apply_mode else args
     # 多个确认共用下载和解压目录，只允许一个进程安装。
     with (temp_path / "updater.lock").open("a+b") as lock_file:
-        lock_file.seek(0)
         try:
             msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
