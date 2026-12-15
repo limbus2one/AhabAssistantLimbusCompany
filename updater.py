@@ -3,6 +3,8 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path, PurePosixPath
 
 import psutil
@@ -14,6 +16,8 @@ class UpdateManifestError(ValueError):
 
 class Updater:
     """应用程序更新器，负责检查、下载、解压和安装最新版本的应用程序。"""
+
+    TOTAL_STEPS = 6
 
     def __init__(self, file_name=None):
         self.process_names = ["AALC.exe"]
@@ -43,27 +47,19 @@ class Updater:
     def extract_file(self):
         """解压下载的文件。"""
         print("开始解压...")
-        while True:
-            try:
-                self._reset_extraction_workspace()
-                if os.path.exists(self.exe_path):
-                    subprocess.run(
-                        [
-                            self.exe_path,
-                            "x",
-                            self.download_file_path,
-                            f"-o{self.temp_path}",
-                            "-aoa",
-                        ],
-                        check=True,
-                    )
-                else:
-                    shutil.unpack_archive(self.download_file_path, self.temp_path)
-                print("解压完成")
-                return True
-            except Exception:
-                input("解压失败，按回车键重新解压. . .多次失败请手动下载更新")
-                return False
+        self._reset_extraction_workspace()
+        if os.path.exists(self.exe_path):
+            subprocess.run(
+                [self.exe_path, "x", self.download_file_path, f"-o{self.temp_path}", "-aoa", "-y", "-sccUTF-8"],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=sys.stdout,
+                stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        else:
+            shutil.unpack_archive(self.download_file_path, self.temp_path)
+        print("解压完成")
 
     def _reset_extraction_workspace(self):
         """清理本次解压目标，避免复用上一次更新残留的载荷或清单。"""
@@ -77,7 +73,7 @@ class Updater:
 
     def cover_folder(self):
         """覆盖安装最新版本的文件。"""
-        if os.path.exists(self.changes_file_path):
+        if self._incremental_update_plan is not None:
             self._apply_incremental_update()
         else:
             try:
@@ -87,14 +83,8 @@ class Updater:
             except Exception as e:
                 print(f"删除旧资源文件失败: {e}")
             print("开始覆盖安装...")
-            while True:
-                try:
-                    shutil.copytree(self.extract_folder_path, self.cover_folder_path, dirs_exist_ok=True)
-                    print("覆盖安装完成")
-                    break
-                except Exception as e:
-                    print(f"覆盖安装失败: {e}")
-                    input("按回车键重试. . . \n Press any key to continue")
+            shutil.copytree(self.extract_folder_path, self.cover_folder_path, dirs_exist_ok=True)
+            print("覆盖安装完成")
 
     def _apply_incremental_update(self):
         """根据 changes.json 执行增量更新。"""
@@ -224,9 +214,7 @@ class Updater:
         if apply_mode and os.path.isdir(self.extract_folder_path) and os.listdir(self.extract_folder_path):
             print("复用引导进程的解压结果...")
             return
-        while True:
-            if self.extract_file():
-                return
+        self.extract_file()
 
     def _handoff_to_new_updater(self, current_executable=None):
         if not self.file_name:
@@ -259,12 +247,16 @@ class Updater:
         """终止相关进程以准备更新。"""
         print("开始终止进程...")
         install_root = os.path.normcase(os.path.abspath(self.cover_folder_path)) + os.sep
+        temp_root = os.path.normcase(self.temp_path) + os.sep
         for proc in psutil.process_iter(attrs=["pid", "name"]):
             if proc.pid == os.getpid():
                 continue  # 更新器自身位于 update_temp（安装根目录内），不能杀自己
             try:
                 exe_path = proc.exe()
             except (psutil.AccessDenied, psutil.NoSuchProcess):
+                continue
+            # 保留临时目录中的更新器及其 PyInstaller 父进程。
+            if os.path.normcase(exe_path).startswith(temp_root):
                 continue
             # 覆盖 AALC 及安装目录内的附属进程（如 adb 服务），否则其可执行文件会被占用无法覆盖
             is_install_binary = os.path.normcase(exe_path).startswith(install_root)
@@ -312,22 +304,88 @@ class Updater:
         except Exception as e:
             print(f"清理{label}失败: {e}")
 
-    def run(self, apply_mode=False):
+    def run(self, apply_mode=False, report_status=lambda *_: None):
         """运行更新流程。"""
+        report_status(1, "正在解压更新包…")
         self._prepare_update_payload(apply_mode)
-        try:
-            self.validate_update_payload()
-        except UpdateManifestError as exc:
-            print(f"更新清单无效，已取消更新: {exc}")
-            return False
+        report_status(2, "正在校验更新包…")
+        self.validate_update_payload()
         if not apply_mode and self._handoff_to_new_updater():
             return
+        report_status(3, "正在关闭 AALC…")
         self.terminate_processes()
+        report_status(4, "正在安装更新…")
         self.cover_folder()
+        report_status(5, "正在清理临时文件…")
         self.cleanup()
-        input("已完成更新，按回车键退出并打开软件\nThe update is complete, press enter to exit and open the software")
-        if os.system(f'cmd /c start "" "{os.path.abspath("./AALC.exe")}"'):
-            subprocess.Popen(os.path.abspath("./AALC.exe"))
+        report_status(6, "正在启动 AALC…")
+        os.startfile(os.path.abspath("AALC.exe"))
+        print("更新完成，已启动 AALC")
+
+
+def run_with_progress(file_name, apply_mode):
+    from PySide6.QtCore import Qt, QThread, Signal, Slot
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QProgressBar, QProgressDialog
+
+    class ProgressDialog(QProgressDialog):
+        # 安装开始后不能通过关窗中断文件覆盖。
+        def closeEvent(self, event):
+            event.ignore()
+
+        def reject(self):
+            pass
+
+        @Slot(int, str)
+        def show_status(self, step, text):
+            self.setValue(step)
+            self.setLabelText(text)
+
+    class InstallThread(QThread):
+        status = Signal(int, str)
+        error = None
+
+        def run(self):
+            try:
+                Updater(file_name).run(apply_mode=apply_mode, report_status=self.status.emit)
+            except Exception as exc:
+                self.error = exc
+
+    app = QApplication([])
+    app.setWindowIcon(QIcon("assets/logo/my_icon_256X256.ico"))
+    dialog = ProgressDialog()
+    dialog.setWindowTitle("AALC 更新")
+    dialog.setMinimumSize(520, 150)
+    font = dialog.font()
+    font.setPointSizeF(max(font.pointSizeF(), 14.0))
+    dialog.setFont(font)
+    dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+    dialog.setCancelButton(None)
+    dialog.setRange(0, Updater.TOTAL_STEPS)
+    dialog.setValue(0)
+    dialog.setAutoClose(False)
+    dialog.setAutoReset(False)
+    dialog.findChild(QProgressBar).setTextVisible(False)
+    dialog.setLabelText("正在准备更新…")
+
+    worker = InstallThread()
+    worker.status.connect(dialog.show_status, Qt.ConnectionType.QueuedConnection)
+    worker.finished.connect(app.exit, Qt.ConnectionType.QueuedConnection)
+    dialog.show()
+    worker.start()
+    app.exec()
+    worker.wait()
+    dialog.hide()
+    if worker.error is not None:
+        raise worker.error
+
+
+def show_update_error(exc):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    app = QApplication.instance() or QApplication([])
+    log_path = Path("update_temp/updater.log").resolve()
+    QMessageBox.critical(app.activeWindow(), "AALC 更新失败", f"{exc}\n\n日志位置：{log_path}")
 
 
 def check_temp_dir_and_run():
@@ -355,9 +413,16 @@ def check_temp_dir_and_run():
     else:
         file_name = sys.argv[1] if len(sys.argv) == 2 else None
 
-    updater = Updater(file_name)
-    updater.run(apply_mode=apply_mode)
+    run_with_progress(file_name, apply_mode)
 
 
 if __name__ == "__main__":
-    check_temp_dir_and_run()
+    log_path = Path("update_temp/updater.log")
+    log_path.parent.mkdir(exist_ok=True)
+    with log_path.open("a", encoding="utf-8", buffering=1) as stream, redirect_stdout(stream), redirect_stderr(stream):
+        try:
+            check_temp_dir_and_run()
+        except Exception as exc:
+            traceback.print_exc()
+            show_update_error(exc)
+            sys.exit(1)
