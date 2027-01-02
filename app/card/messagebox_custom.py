@@ -22,6 +22,7 @@ from qfluentwidgets.components.widgets.info_bar import InfoBarIcon, InfoBarPosit
 from app.base_tools import keep_arrows_out_of_tab_order
 from app.common.theme import Spacing
 from module.config import cfg
+from module.update.check_update import DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER
 
 
 class MessageBoxHtml(MessageBox):
@@ -58,7 +59,7 @@ class MessageBoxHtml(MessageBox):
         self.jumpButton.setFocus()
         # self.jumpButton = QPushButton('跳转', parent)
         self.jumpButton.clicked.connect(
-            lambda: self.open_url("https://github.com/KIYI671/AhabAssistantLimbusCompany/releases")
+            lambda: self.open_url(f"https://github.com/{DEFAULT_REPO_OWNER}/{DEFAULT_REPO_NAME}/releases")
         )
 
         # 调整按钮组的大小策略（关键！）

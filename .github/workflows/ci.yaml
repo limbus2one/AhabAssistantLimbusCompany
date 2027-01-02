@@ -212,7 +212,7 @@ jobs:
             --current-tag "${{ needs.prepare-version.outputs.version }}"
 
       - name: Trigger MirrorChyan workflows
-        if: steps.cleanup.outputs.retained == 'true'
+        if: steps.cleanup.outputs.retained == 'true' && github.repository == 'KIYI671/AhabAssistantLimbusCompany'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -8,11 +8,23 @@
 - **当前合入的 Fork 特性分支**：
   - `feat/schemacraft-floor1-route`（PR #1180）— [图式构筑一层速刷寻路与识图优化](../.agents/notes/implemented/feature/2027-01-01-schemacraft-floor1-route.md)
   - `update`（PR #1111）— [后台自动下载与空闲自动安装更新器](../.agents/notes/implemented/feature/2026-12-16-background-auto-updater.md)
-- **本机桌面端版本**：`V1.6.3-beta.56`（由本 Fork `main` 通过 `uv sync --frozen` 纯净环境打包替换）
+  - Fork 专属自动更新通道 — [自动更新源切换为 Fork 的 `main` 预发布通道](../.agents/notes/implemented/feature/2027-01-03-fork-main-auto-update.md)
+- **本机桌面端版本**：跟随 `limbus2one/AhabAssistantLimbusCompany` 的 `main` 预发布通道（由本 Fork `main` 通过 `uv sync --frozen` 纯净环境打包替换）
 
 ---
 
 ## 变更记录
+
+### 2027-01-03 — 自动更新源切换为跟随本 Fork `main`（`limbus2one/AhabAssistantLimbusCompany`）
+
+- **类型**：`feature`
+- **关联留档**：[自动更新源切换为 Fork 的 `main` 预发布通道](../.agents/notes/implemented/feature/2027-01-03-fork-main-auto-update.md)
+- **改动范围**：[module/update/check_update.py](../module/update/check_update.py)、[app/card/messagebox_custom.py](../app/card/messagebox_custom.py)、[.github/workflows/ci.yaml](../.github/workflows/ci.yaml)、[tests/test_fork_update_source.py](../tests/test_fork_update_source.py)
+- **变更要点**：
+  1. 将 `DEFAULT_REPO_OWNER` 改为 `"limbus2one"`；当更新仓库非上游 `KIYI671` 时，`check_latest_update()` 与 `resolve_assets_download_url()` 跳过 Mirror酱并直连对应 GitHub Releases，防止被上游版本误覆盖或触发 404。
+  2. 更新弹窗跳转 Releases 按钮复用 `DEFAULT_REPO_OWNER` / `DEFAULT_REPO_NAME`；CI 的 `Trigger MirrorChyan workflows` 仅在上游仓触发。
+  3. 同步本机桌面端替换为包含本改动的新构建版本，并将 Fork 仓库正式版基线对齐上游 `V1.6.2` 以便 `CI Build` 生成 `V1.6.3-beta.*` 预发布包。
+- **验证**：`scripts/check_ruff.py`、`scripts/verify_agent_notes.py`、`scripts/verify_doc_budgets.py`、`pytest -ra`（含本地 `HTTPServer` 真实请求验证）全部通过。
 
 ### 2027-01-03 — 上线 DeepSeek 同款改动历史留档与文档校验门禁体系
 

@@ -21,7 +21,8 @@ from module.system.secret_store import decrypt_string
 
 md_renderer = MarkdownIt("gfm-like", {"html": True})
 
-DEFAULT_REPO_OWNER = "KIYI671"
+UPSTREAM_REPO_OWNER = "KIYI671"
+DEFAULT_REPO_OWNER = "limbus2one"
 DEFAULT_REPO_NAME = "AhabAssistantLimbusCompany"
 
 _CDK_ERROR_MESSAGES = {
@@ -109,22 +110,30 @@ def get_download_url_from_assets(assets: list[dict[str, Any]]) -> str | None:
 def check_update_info_github(
     user: str = DEFAULT_REPO_OWNER,
     repo: str = DEFAULT_REPO_NAME,
+    *,
+    api_base_url: str = "https://api.github.com",
 ) -> dict[str, Any]:
     """从 GitHub 获取最新发布版本的信息。"""
+    base = api_base_url.rstrip("/")
     if not cfg.update_prerelease_enable:
         response = requests.get(
-            f"https://api.github.com/repos/{user}/{repo}/releases/latest",
+            f"{base}/repos/{user}/{repo}/releases/latest",
             timeout=10,
             headers=cfg.useragent,
         )
     else:
         response = requests.get(
-            f"https://api.github.com/repos/{user}/{repo}/releases",
+            f"{base}/repos/{user}/{repo}/releases",
             timeout=10,
             headers=cfg.useragent,
         )
     response.raise_for_status()
-    return response.json()[0] if cfg.update_prerelease_enable else response.json()
+    payload = response.json()
+    if cfg.update_prerelease_enable:
+        if not payload:
+            raise ValueError(f"GitHub 仓库 {user}/{repo} 暂无可用 Release")
+        return payload[0]
+    return payload
 
 
 def check_update_info_mirrorchyan(
@@ -202,10 +211,27 @@ def check_latest_update(
     flag: bool = False,
     user: str = DEFAULT_REPO_OWNER,
     repo: str = DEFAULT_REPO_NAME,
+    github_api_base_url: str = "https://api.github.com",
 ) -> UpdateCheckResult:
-    """执行无头版本更新检查，优先 Mirror酱，失败时回退 GitHub。"""
+    """执行无头版本更新检查；Fork 仓库直连 GitHub Releases，上游仓库优先 Mirror酱。"""
     if flag and not cfg.get_value("check_update"):
         return UpdateCheckResult(status=UpdateStatus.SUCCESS, skipped=True)
+
+    # Mirror酱 仅托管上游 KIYI671 的发布包，非上游 Fork 仓库必须直连对应 GitHub Releases。
+    if user != UPSTREAM_REPO_OWNER:
+        try:
+            data = check_update_info_github(user=user, repo=repo, api_base_url=github_api_base_url)
+            version = data["tag_name"]
+            github_assets_url = get_download_url_from_assets(data["assets"])
+            return _evaluate_release(
+                version=version,
+                raw_release_note=data["body"],
+                github_assets_url=github_assets_url,
+                require_assets_url=True,
+            )
+        except Exception as e:
+            log.error(f"从 GitHub 仓库 {user}/{repo} 检查更新失败:{e}")
+            return UpdateCheckResult(status=UpdateStatus.FAILURE)
 
     try:
         data = check_update_info_mirrorchyan(user=user, repo=repo)
@@ -221,7 +247,7 @@ def check_latest_update(
     except Exception as e:
         log.error(f"从Mirror酱源检查更新失败:{e},尝试使用GitHub源检查更新")
         try:
-            data = check_update_info_github(user=user, repo=repo)
+            data = check_update_info_github(user=user, repo=repo, api_base_url=github_api_base_url)
             version = data["tag_name"]
             github_assets_url = get_download_url_from_assets(data["assets"])
             return _evaluate_release(
@@ -243,7 +269,7 @@ def resolve_assets_download_url(
 ) -> DownloadUrlResult:
     """根据更新源解析最终下载地址。"""
     try:
-        if cfg.update_source != "MirrorChyan":
+        if user != UPSTREAM_REPO_OWNER or cfg.update_source != "MirrorChyan":
             return DownloadUrlResult(url=github_assets_url)
 
         if cfg.mirrorchyan_cdk == "":
