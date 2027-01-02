@@ -3,11 +3,11 @@
 .venv
 .vscode
 .agent
-.agents
+.agents/*
+!.agents/notes/
 .idea
 .claude
 
-AGENTS.md
 CLAUDE.md
 GEMINI.md
 

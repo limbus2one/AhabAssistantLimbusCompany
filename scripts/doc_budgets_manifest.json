@@ -1,0 +1,26 @@
+{
+  "AGENTS.md": {
+    "target": 750,
+    "ceiling": 950
+  },
+  "docs/AGENTS.md": {
+    "target": 1000,
+    "ceiling": 1250
+  },
+  ".agents/notes/proposed/AGENTS.md": {
+    "target": 250,
+    "ceiling": 350
+  },
+  ".agents/notes/implemented/AGENTS.md": {
+    "target": 250,
+    "ceiling": 350
+  },
+  ".agents/notes/rejected/AGENTS.md": {
+    "target": 220,
+    "ceiling": 320
+  },
+  ".agents/notes/archived/AGENTS.md": {
+    "target": 220,
+    "ceiling": 320
+  }
+}
